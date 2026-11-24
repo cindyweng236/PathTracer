@@ -69,7 +69,12 @@ inline void rayTransform(struct ray3D *ray_orig, struct ray3D *ray_transformed, 
  ///////////////////////////////////////////
  // TO DO: Complete this function
  ///////////////////////////////////////////
-  
+  *ray_transformed = *ray_orig;
+  ray_transformed->p0.pw = 1;
+  ray_transformed->d.pw = 0;
+  matVecMult(obj->Tinv, &ray_transformed->p0);
+  matVecMult(obj->Tinv, &ray_transformed->d);
+  ray_transformed->rayPos = &rayPosition;
 }
 
 inline void normalTransform(struct point3D *n_orig, struct point3D *n_transformed, struct object3D *obj)
@@ -81,7 +86,17 @@ inline void normalTransform(struct point3D *n_orig, struct point3D *n_transforme
  ///////////////////////////////////////////
  // TO DO: Complete this function
  ///////////////////////////////////////////
-    
+  n_transformed->px = obj->Tinv[0][0] * n_orig->px +
+                     obj->Tinv[1][0] * n_orig->py +
+                     obj->Tinv[2][0] * n_orig->pz;
+  n_transformed->py = obj->Tinv[0][1] * n_orig->px +
+                      obj->Tinv[1][1] * n_orig->py +
+                      obj->Tinv[2][1] * n_orig->pz;
+  n_transformed->pz = obj->Tinv[0][2] * n_orig->px +
+                      obj->Tinv[1][2] * n_orig->py +
+                      obj->Tinv[2][2] * n_orig->pz;
+  n_transformed->pw = 0;
+  normalize(n_transformed);
 }
 
 /////////////////////////////////////////////
@@ -196,7 +211,35 @@ struct object3D *newCyl(double diffPct, double reflPct, double tranPct, double r
  // TO DO:
  //	Complete the code to create and initialize a new cylinder object.
  ///////////////////////////////////////////////////////////////////////////////////////  
-  
+ struct object3D *cyl=(struct object3D *)calloc(1,sizeof(struct object3D));
+
+ if (!cyl) fprintf(stderr,"Unable to allocate new cyl, out of memory!\n");
+ else
+ {
+  cyl->diffPct=diffPct;
+  cyl->reflPct=reflPct;
+  cyl->tranPct=tranPct;
+  cyl->col.R=r;
+  cyl->col.G=g;
+  cyl->col.B=b;
+  cyl->refl_sig=refl_sig;
+  cyl->r_index=r_index;
+  cyl->intersect=&cylIntersect;
+  cyl->surfaceCoords=&cylCoordinates;
+  cyl->randomPoint=&cylSample;
+  cyl->texImg=NULL;
+  cyl->normalMap=NULL;
+  memcpy(&cyl->T[0][0],&eye4x4[0][0],16*sizeof(double));
+  memcpy(&cyl->Tinv[0][0],&eye4x4[0][0],16*sizeof(double));
+  cyl->textureMap=&texMap;
+  cyl->frontAndBack=0;
+  cyl->normalMapped=0;
+  cyl->isCSG=0;
+  cyl->isLightSource=0;
+  cyl->LSweight=1.0;
+  cyl->CSGnext=NULL;
+  cyl->next=NULL; }
+ return(cyl);
 }
 
 
@@ -214,7 +257,35 @@ void planeIntersect(struct object3D *plane, struct ray3D *ray, double *lambda, s
  /////////////////////////////////
  // TO DO: Complete this function.
  /////////////////////////////////
-   
+ //assume no int
+ *lambda = -1;
+
+ //parallel case
+ if (ray->d.pz == 0) return;
+
+ double hitLambda = -ray->p0.pz / ray->d.pz;
+ if (hitLambda <= 0) return;
+
+ //check if int falls in the plane
+ //TODO: replace with RayPos
+ double hitX = ray->p0.px + hitLambda * ray->d.px;
+ double hitY = ray->p0.py + hitLambda * ray->d.py;
+ if (hitX < -1 || hitX > 1 || hitY < -1 || hitY > 1) return;
+
+ //update ip info
+ *lambda = hitLambda;
+ p->px = hitX;
+ p->py = hitY;
+ p->pz = 0;
+ p->pw = 1;
+ n->px = 0;
+ n->py = 0;
+ n->pz = 1;
+ n->pw = 0;
+ 
+ //update texture coord
+ *a = (hitX + 1) / 2;
+ *b = (hitY + 1) / 2;
 }
 
 void sphereIntersect(struct object3D *sphere, struct ray3D *ray, double *lambda, struct point3D *p, struct point3D *n, double *a, double *b)
@@ -225,7 +296,132 @@ void sphereIntersect(struct object3D *sphere, struct ray3D *ray, double *lambda,
  /////////////////////////////////
  // TO DO: Complete this function.
  /////////////////////////////////
-    
+ *lambda = -1;
+
+ double A = dot(&ray->d, &ray->d);
+
+ double B = 2*dot(&ray->p0, &ray->d);
+ double C = dot(&ray->p0, &ray->p0) - 1;
+ double discriminant = B * B - 4 * A * C;
+
+ //no root
+ if (discriminant < 0) return;
+
+ //has roots
+ double lambda1 = (-B - sqrt(discriminant)) / (2 * A);
+ double lambda2 = (-B + sqrt(discriminant)) / (2 * A);
+
+ //get the closest int (pos lambda)
+ double hitLambda = -1;
+ if (lambda1 > 0) hitLambda = lambda1;
+ if (lambda2 > 0 && (hitLambda < 0 || lambda2 < hitLambda)){
+  hitLambda = lambda2;
+ }
+ if (hitLambda < 0) return;
+
+ //update ip info
+ *lambda = hitLambda;
+ p->px = ray->p0.px + hitLambda * ray->d.px;
+ p->py = ray->p0.py + hitLambda * ray->d.py;
+ p->pz = ray->p0.pz + hitLambda * ray->d.pz;
+ p->pw = 1;
+
+ n->px = p->px;
+ n->py = p->py;
+ n->pz = p->pz;
+ n->pw = 0;
+ normalize(n);
+
+ //update texture coord
+ *a = (atan2(p->py, p->px) + PI) / (2 * PI);
+ *b = acos(fmax(-1, fmin(1, p->pz))) / PI;
+}
+
+int checkCanonicalCircularConstraint(struct ray3D *r, double lambda){
+  double x = r->p0.px + lambda * r->d.px;
+  double y = r->p0.py + lambda * r->d.py;
+
+  if((x)*(x) + (y)*(y) <= 1){
+    return 1;
+  }
+
+  return 0;
+}
+
+int checkCircleIntersection(struct ray3D *ray, double r, int cone, double zMin, double zMax, double *lambda, struct point3D *p, struct point3D *n, double *a, double *b){
+  double A = ray->d.px * ray->d.px + ray->d.py * ray->d.py;
+  double B = 2 * (ray->p0.px * ray->d.px + ray->p0.py * ray->d.py);
+  double C = ray->p0.px * ray->p0.px + ray->p0.py * ray->p0.py - r * r;
+  double roots[2];
+  int hit = 0;
+  double best = -1;
+  int rootCount =0;
+  *lambda = -1;
+
+  if (cone)
+  {
+   A -= ray->d.pz * ray->d.pz;
+   B -= 2 * ray->p0.pz * ray->d.pz;
+   C -= ray->p0.pz * ray->p0.pz;
+  }
+  double discriminant = B * B - 4 * A * C;
+
+  //solving the quadratic
+  if (A != 0)
+  {
+    if(discriminant > 0){
+      rootCount = 2;
+      roots[0] = (-B - sqrt(discriminant)) / (2 * A);
+      roots[1] = (-B + sqrt(discriminant)) / (2 * A);
+    }else if(discriminant == 0){
+      rootCount = 1;
+      roots[0] = (-B - sqrt(discriminant)) / (2 * A);
+    }else{
+      return hit;
+    }
+  }else if(B != 0){
+    rootCount = 1;
+    roots[0] = -C / B;
+  }else{
+    return hit;
+  }
+
+  for (int i = 0; i < rootCount; i++)
+  {
+   double candidate = roots[i];
+
+   if (candidate <= 0 || (best > 0 && candidate >= best)){
+    continue;
+   }
+
+   struct point3D temp_p;
+   rayPosition(ray, candidate, &temp_p);
+   if (temp_p.pz < zMin || temp_p.pz > zMax){
+    continue;
+   }
+
+   best = candidate;
+   hit = 1;
+   *lambda = candidate;
+   *p = temp_p;
+   n->px = 2 * p->px;
+   n->py = 2 * p->py;
+   *a = (atan2(p->py, p->px) + PI) / (2 * PI);
+   if (cone)
+   {
+    n->pz = -2 * p->pz;
+    *b = p->pz;
+   }
+   else
+   {
+    n->pz = 0;
+    *b = (p->pz - zMin) / (zMax - zMin);
+   }
+   normalize(n);
+   n->pw = 0;
+  }
+
+  return hit;
 }
 
 void cylIntersect(struct object3D *cylinder, struct ray3D *r, double *lambda, struct point3D *p, struct point3D *n, double *a, double *b)
@@ -236,6 +432,71 @@ void cylIntersect(struct object3D *cylinder, struct ray3D *r, double *lambda, st
  /////////////////////////////////
  // TO DO: Complete this function.
  /////////////////////////////////  
+ *lambda = -1;
+
+  double hitLambda = -1;
+
+  //for recording which side is intersecting w/ the ray
+  // 1 = top 2 = bot 3 = wall
+  int intToggle = -1;
+ //case 1: int with caps
+ if(r->d.pz != 0){
+  double lambda_top = (1-r->p0.pz)/r->d.pz;
+  double lambda_bot = (-1-r->p0.pz)/r->d.pz;
+
+  int hitTop = checkCanonicalCircularConstraint(r, lambda_top);
+  int hitBot = checkCanonicalCircularConstraint(r, lambda_bot);
+
+  if (lambda_top > 0 && hitTop){
+    hitLambda = lambda_top;
+    intToggle = 1;
+  }
+  if (lambda_bot > 0 && hitBot &&
+      (hitLambda < 0 || lambda_bot < hitLambda)){
+    hitLambda = lambda_bot;
+    intToggle = 2;
+  }
+ }
+
+ //case 2: int with the wall
+ struct point3D wallPoint, wallNormal;
+ double wallLambda, wallA, wallB;
+ int hitWall = checkCircleIntersection(r, 1, 0, -1, 1, &wallLambda,&wallPoint, &wallNormal, &wallA, &wallB);
+ if (hitWall){
+  if (hitLambda < 0 || wallLambda < hitLambda){
+   intToggle = 3;
+   hitLambda = wallLambda;
+   *p = wallPoint;
+   *n = wallNormal;
+   *a = wallA;
+   *b = wallB;
+  }
+ }
+
+ if (hitLambda < 0) return;
+
+ //update ip info i
+ *lambda = hitLambda;
+ // update the n, a, b, p indo for cap int
+ if(intToggle == 1){
+  rayPosition(r, hitLambda, p);
+  n->px = 0;
+  n->py = 0;
+  n->pz = 1;
+  n->pw = 0;
+  *a = (p->px + 1) / 2;
+  *b = (p->py + 1) / 2;
+ }else if(intToggle == 2){
+  rayPosition(r, hitLambda, p);
+  n->px = 0;
+  n->py = 0;
+  n->pz = -1;
+  n->pw = 0;
+  *a = (p->px + 1) / 2;
+  *b = (p->py + 1) / 2;
+ }
+ normalize(n);
+ p->pw = 1;
 }
 
 /////////////////////////////////////////////////////////////////
@@ -283,7 +544,19 @@ void planeSample(struct object3D *plane, double *x, double *y, double *z)
  /////////////////////////////////
  // TO DO: Complete this function.
  /////////////////////////////////   
+ struct point3D sample;
 
+ // The canonical plane is the square [-1,1] x [-1,1] at z=0
+ sample.px = 2 * ((double) rand() / (double) RAND_MAX) - 1;
+ sample.py = 2 * ((double) rand() / (double) RAND_MAX) - 1;
+ sample.pz = 0;
+ sample.pw = 1;
+
+ // Return the point in world coordinates
+ matVecMult(plane->T, &sample);
+ *x = sample.px;
+ *y = sample.py;
+ *z = sample.pz;
 }
 
 void sphereSample(struct object3D *sphere, double *x, double *y, double *z)
@@ -296,7 +569,29 @@ void sphereSample(struct object3D *sphere, double *x, double *y, double *z)
  /////////////////////////////////
  // TO DO: Complete this function.
  /////////////////////////////////
-    
+ struct point3D sample;
+
+ sample.pz = 2 * ((double) rand() / (double) RAND_MAX) - 1;
+ double theta = 2 * PI * ((double) rand() / (double) RAND_MAX);
+ double r = sqrt(1 - sample.pz * sample.pz);
+ sample.px = r * cos(theta);
+ sample.py = r * sin(theta);
+ sample.pw = 1;
+
+ matVecMult(sphere->T, &sample);
+ *x = sample.px;
+ *y = sample.py;
+ *z = sample.pz;
+}
+
+void sampleCanonicalCircle(struct point3D *sample){
+  double radius = sqrt((double) rand() / (double) RAND_MAX);
+
+  double theta = 2.0 * PI * ((double) rand() / (double) RAND_MAX);
+  sample->px = radius * cos(theta);
+  sample->py = radius * sin(theta);
+  sample->pz = 0;
+  sample->pw = 1;
 }
 
 void cylSample(struct object3D *cyl, double *x, double *y, double *z)
@@ -307,6 +602,28 @@ void cylSample(struct object3D *cyl, double *x, double *y, double *z)
  /////////////////////////////////
  // TO DO: Complete this function.
  /////////////////////////////////   
+ struct point3D sample;
+ double theta;
+ double u = (double) rand() / (double) RAND_MAX;
+
+ if (u < 1.0 / 3.0)
+ {
+  sampleCanonicalCircle(&sample);
+  sample.pz = (rand() / (double)RAND_MAX < 0.5) ? -1.0 : 1.0;
+ }
+ else
+ {
+  theta = 2.0 * PI * ((double) rand() / (double) RAND_MAX);
+  sample.px = cos(theta);
+  sample.py = sin(theta);
+  sample.pz = 2.0 * ((double) rand() / (double) RAND_MAX) - 1.0;
+ }
+ sample.pw = 1.0;
+
+ matVecMult(cyl->T, &sample);
+ *x = sample.px;
+ *y = sample.py;
+ *z = sample.pz;
 }
 
 //////////////////////////////////
@@ -443,10 +760,45 @@ void texMap(struct image *img, double a, double b, double *R, double *G, double 
  // interpolation to obtain the texture colour.
  //////////////////////////////////////////////////
 
- *(R)=0;	// Returns black - delete this and
- *(G)=0;	// replace with your code to compute
- *(B)=0;	// texture colour at (a,b)
- return;
+ if (img == NULL || img->rgbdata == NULL || img->sx <= 0 || img->sy <= 0 || R == NULL || G == NULL || B == NULL)
+ {
+  if (R != NULL) *R = 0;
+  if (G != NULL) *G = 0;
+  if (B != NULL) *B = 0;
+  return;
+ }
+  
+ a = fmin(1.0, fmax(0.0, a));
+ b = fmin(1.0, fmax(0.0, b));
+
+ //map to tex img
+ double x = a * (img->sx - 1);
+ double y = b * (img->sy - 1);
+
+ int x0 = floor(x);
+ int x1 = ceil(x);
+ int y0 = floor(y);
+ int y1 = ceil(y);
+
+ //bilinear interpolation for colour
+ double dx = x - x0;
+ double dy = y - y0;
+ double *rgbdata = (double *)img->rgbdata;
+ double top[3], bottom[3];
+ for(int i=0; i<3; i++){
+  double c00 = rgbdata[3 * (y0 * img->sx + x0) + i];
+  double c01 = rgbdata[3 * (y1 * img->sx + x0) + i];
+  double c10 = rgbdata[3 * (y0 * img->sx + x1) + i];
+  double c11 = rgbdata[3 * (y1 * img->sx + x1) + i];
+
+  //horizontal interpolation
+  top[i] = (1-dx)*c00 + dx*c10;
+  bottom[i] = (1-dx)*c01 + dx*c11;
+ }
+ //vertical interpolation
+ *R = (1-dy)*top[0] + dy*bottom[0];
+ *G = (1-dy)*top[1] + dy*bottom[1];
+ *B = (1-dy)*top[2] + dy*bottom[2];
 }
 
 void alphaMap(struct image *img, double a, double b, double *alpha)

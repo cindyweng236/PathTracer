@@ -65,7 +65,40 @@ void findFirstHit(struct ray3D *ray, double *lambda, struct object3D *Os, struct
  // TO DO: Implement this function. See the notes for
  // reference of what to do in here
  /////////////////////////////////////////////////////////////
+ *lambda = -1.0;
+ *obj = NULL;
 
+ struct object3D *currObj = object_list;
+ while (currObj != NULL)
+ {
+  if (currObj->intersect != NULL)
+  {
+   struct ray3D transformedRay;
+   struct point3D candidateP;
+   struct point3D candidateN;
+   double candidateLambda = -1.0;
+   double candidateA;
+   double candidateB;
+
+   rayTransform(ray, &transformedRay, currObj);
+    currObj->intersect(currObj, &transformedRay, &candidateLambda,
+                       &candidateP, &candidateN, &candidateA, &candidateB);
+
+   if (candidateLambda > 0 &&
+       (*lambda < 0 || candidateLambda < *lambda))
+   {
+    *lambda = candidateLambda;
+    *obj = currObj;
+    *a = candidateA;
+    *b = candidateB;
+
+    ray->rayPos(ray, *lambda, p);
+    normalTransform(&candidateN, n, currObj);
+   }
+  }
+
+  currObj = currObj->next;
+ }
 }
 
 void PathTrace(struct ray3D *ray, int depth, struct colourRGB *col, struct object3D *Os, int CEL)
@@ -269,6 +302,7 @@ int main(int argc, char *argv[])
     memcpy(&d,&pc,sizeof(struct point3D));
     subVectors(&cam->e,&d);		// Direction is d=pc-e
     normalize(&d);
+    d.pw = 0;
 
     // Create a ray and do the raytracing for this pixel.
     ray=newRay(&pc,&d);
