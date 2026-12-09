@@ -189,9 +189,27 @@ void normalTransform(struct point3D *n_orig, struct point3D *n_transformed, stru
 
 // Functions to create new objects, one for each type of object implemented.
 // You'll need to add code for these functions in utils.c
-struct object3D *newPlane(double diffPct, double reflPct, double tranPct, double r, double g, double b, double refl_sig, double r_index);
-struct object3D *newSphere(double diffPct, double reflPct, double tranPct, double r, double g, double b, double refl_sig, double r_index);
-struct object3D *newCyl(double diffPct, double reflPct, double tranPct, double r, double g, double b, double refl_sig, double r_index);
+struct object3D *newPlane(double diffPct, double reflPct, double tranPct, double r, double g, double b, double refl_sig, double r_index, double dispersion_coef = 0);
+struct object3D *newSphere(double diffPct, double reflPct, double tranPct, double r, double g, double b, double refl_sig, double r_index, double dispersion_coef = 0);
+struct object3D *newCyl(double diffPct, double reflPct, double tranPct, double r, double g, double b, double refl_sig, double r_index, double dispersion_coef = 0);
+struct object3D *newPumpkin(double diffPct, double reflPct, double tranPct, double r, double g, double b, double refl_sig, double r_index, double dispersion_coef = 0);
+struct object3D *newMesh(char *filename, double diffPct, double reflPct, double tranPct, double r, double g, double b, double refl_sig, double r_index, double dispersion_coef = 0);
+struct mesh *loadMesh(char *filename);
+
+double planeArea(struct object3D *plane);
+double sphereArea(struct object3D *sphere);
+double cylArea(struct object3D *cylinder);
+
+void marchRay(struct object3D *obj, struct ray3D *ray, double *lambda, struct point3D *p, struct point3D *n, double *a, double *b, double enterLambda, double exitLambda);
+double planeImplicit(struct object3D *obj, struct point3D *p);
+double sphereImplicit(struct object3D *obj, struct point3D *p);
+double cylinderImplicit(struct object3D *obj, struct point3D *p);
+double pumpkinImplicit(struct object3D *obj, struct point3D *p);
+void implicitTextureCoords(struct object3D *obj, struct point3D *p, double *a, double *b);
+void planeGradient(struct object3D *obj, struct point3D *p, struct point3D *gradient);
+void sphereGradient(struct object3D *obj, struct point3D *p, struct point3D *gradient);
+void cylinderGradient(struct object3D *obj, struct point3D *p, struct point3D *gradient);
+void pumpkinGradient(struct object3D *obj, struct point3D *p, struct point3D *gradient);
 
 // Functions to obtain surface coordinates on objects
 void planeCoordinates(struct object3D *plane, double a, double b, double *x, double *y, double *z);
@@ -209,6 +227,12 @@ void cosWeightedSample(struct point3D *n, struct point3D *d);
 void planeIntersect(struct object3D *plane, struct ray3D *r, double *lambda, struct point3D *p, struct point3D *n, double *a, double *b);
 void sphereIntersect(struct object3D *sphere, struct ray3D *r, double *lambda, struct point3D *p, struct point3D *n, double *a, double *b);
 void cylIntersect(struct object3D *cylinder, struct ray3D *r, double *lambda, struct point3D *p, struct point3D *n, double *a, double *b);
+void crossProduct(struct point3D *p1, struct point3D *p2, struct point3D *result);
+void triangleIntersect(struct mesh *m, struct triangle *tri, struct ray3D *ray, double *lambda, struct point3D *p, struct point3D *n);
+void meshIntersect(struct object3D *obj, struct ray3D *ray, double *lambda, struct point3D *p, struct point3D *normal, double *a, double *b);
+int checkCanonicalCircularConstraint(struct ray3D *ray, double lambda);
+int checkCircleIntersection(struct ray3D *ray, double radius, int cone, double zMin, double zMax, double *lambda, struct point3D *p, struct point3D *n, double *a, double *b);
+void sampleCanonicalCircle(struct point3D *sample);
 
 // Functions to texture-map objects
 // You will need to add code for these if you implement texture mapping.

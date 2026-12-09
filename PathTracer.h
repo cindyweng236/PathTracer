@@ -12,12 +12,25 @@
 #include<math.h>
 #include<string.h>
 #include<pthread.h>
+#include "rtree.h"
+
+#ifdef __USE_OIDN
+#include <OpenImageDenoise/oidn.h>
+#endif
 
 #ifndef __PathTracer_header
 #define __PathTracer_header
 
 #define PI 3.14159265354
 #define MAX_D 15
+const int MAX_NESTED_OBJ = 10;
+
+struct mediumStack{
+  struct object3D *objects[MAX_NESTED_OBJ];
+  //number of objects
+  //if count == 0, then the ray is in air
+  int count;
+};
 
 /* The structure below is used to hold a single RGB image. 'rgbdata' points */
 /* to an array of size sx*sy*[num layers] but note that your code must know */
@@ -106,11 +119,16 @@ struct object3D{
         // The texture coordinates are not used unless texImg!=NULL and a textureMap function
         // has been provided
 	void (*intersect)(struct object3D *obj, struct ray3D *ray, double *lambda, struct point3D *p, struct point3D *n, double *a, double *b);		
+	void (*marchRay)(struct object3D *obj, struct ray3D *ray, double *lambda, struct point3D *p, struct point3D *n, double *a, double *b, double enterLambda, double exitLambda);
+	double (*implicitFunction)(struct object3D *obj, struct point3D *p);
+	void (*implicitGradient)(struct object3D *obj, struct point3D *p, struct point3D *gradient);
 
 	// Texture mapping function. Takes normalized texture coordinates (a,b) and returns the
   	// texture colour at that point using bi-linear interpolation 
 	void (*textureMap)(struct image *img, double a, double b, double *R, double *G, double *B);
 
+	double (*getArea)(struct object3D *obj);
+	
 	// Functions to return coordinates on the surface of the object. One takes as input the a and b
         // parameters for the parametric function of the object and returns the (x,y,z) coordinates
         // on the object surface. The second returns a uniformly random-sampled point on the surface.
@@ -131,7 +149,8 @@ struct object3D{
 	
 	double refl_sig;		// For reflective component, controls the amount of spread
 	double r_index;			// Index of refraction
-	
+	double dispersion_coef; 
+
 	int    isLightSource;		// Flag to indicate if this is an area light source
 	double LSweight;		// If this is an area light source, keeps track of its weight (volume)
 
@@ -143,9 +162,11 @@ struct object3D{
 
 	struct object3D *CSGnext;	// For CSG objects, points to next component
 	struct object3D *next;		// Pointer to next entry in object linked list
+
 	
 	// You can modify this data structure to add any data/methods you
 	// require to implement advanced features.
+	struct mesh *meshData;
 };
 
 /* The structure below defines a point light source */
@@ -172,13 +193,56 @@ struct view{
 	double C2W[4][4];		// Camera2World conversion matrix
 };
 
+struct triangle
+{
+    int vertexIndices[3];
+};
+
+struct mesh
+{
+    struct point3D *vertices;
+    struct triangle *triangles;
+
+    int numVertices;
+    int numTriangles;
+
+    double min[3];
+    double max[3];
+
+    struct rtree *triangleTree;
+};
+
 // Function definitions start here
 int main(int argc, char *argv[]);									// Main raytracing function.
 
+double sampleWavelength(void);
+int calculateSampledDispersionRGB(struct colourRGB *dispersionRGB, struct image *spectrum, double wavelen);
+void calculateSpectrumMean(struct image *spectrum);
+void getTriangleBounds(struct mesh *m, struct triangle *tri, double min[3], double max[3]);
+void getBoxBounds(struct object3D *obj, double min[3], double max[3]);
+struct rtree *buildRTree(struct object3D *objs);
+struct rtree *buildMeshTree(struct mesh *m);
+int rayBoxIntersection(struct ray3D *ray, double min[3], double max[3], double *enterLambda, double *exitLambda);
+void testObjectIntersection(struct ray3D *ray, struct object3D *currObj, double *lambda, struct object3D **obj, struct point3D *p, struct point3D *n, double *a, double *b, double enterLambda, double exitLambda);
+void traverse_tree(struct node *n, struct ray3D *ray, double *lambda, struct object3D **hitObj, struct point3D *p, struct point3D *normal, double *a, double *b);
+void traverseMeshTree(struct mesh *m, struct node *n, struct ray3D *ray, double *lambda, struct point3D *p, struct point3D *normal);
+double getRefractiveIndex(struct object3D *obj, double wavelen);
+double getCurrRefractiveIndex(struct mediumStack *stack, double wavelen);
+void pushMedium(struct mediumStack *stack, struct object3D *obj);
+int getObjIndex(struct mediumStack *stack, struct object3D *obj);
+void removeMedium(struct mediumStack *stack, int index);
+struct point3D findMirrorDir(struct point3D *n, struct point3D *dir, int towardsSurface);
+void constructConvMat(struct point3D *n, double convMat[4][4]);
+void hemisphereSampleDir(struct point3D *n, struct point3D *d);
+double fresnelRefractionWeight(double cosi, double n1, double n2);
+double gaussianSample(double sigma);
+struct point3D sampleDiffuseReflectionDir(struct point3D *mirrorDir, struct point3D *normal, double sigma);
+struct object3D *sampleLS(struct object3D *lst);
+
 // Raytracing
 void buildScene(void);											// Scene set up. Defines objects and object transformations
-void findFirstHit(struct ray3D *ray, double *lambda, struct object3D *Os, struct object3D **obj, struct point3D *p, struct point3D *n, double *a, double *b);
+void findFirstHit(struct rtree *tree, struct ray3D *ray, double *lambda, struct object3D *Os, struct object3D **obj, struct point3D *p, struct point3D *n, double *a, double *b);
 void rtShade(struct object3D *obj, struct point3D *p, struct point3D *n,struct ray3D *ray, int depth, double a, double b, struct colourRGB *col);
-void PathTrace(struct ray3D *ray, int depth, struct colourRGB *col, struct object3D *Os,int CEL);
+void PathTrace(struct rtree *tree, struct ray3D *ray, int depth, struct colourRGB *col, struct object3D *Os, int CEL, struct mediumStack *stack, struct object3D *explicitLS, double wavelen);
 
 #endif
